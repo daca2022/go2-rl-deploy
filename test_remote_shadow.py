@@ -102,9 +102,11 @@ class FixtureLowState:
 
 
 class ShadowCliTests(unittest.TestCase):
-    def run_fixture(self, path, fixture, mode="shadow", extra=()):
+    def run_fixture(self, path, fixture, mode="shadow", extra=(), guide=False):
         argv = ["a2_robot.py",mode,"--iface","eth10","--seconds",".6",
                 "--policy-update","student","--csv",str(path),"--remote",*extra]
+        if guide:
+            argv.append("--guide")
         with ExitStack() as stack:
             stack.enter_context(patch.object(sys,"argv",argv))
             stack.enter_context(patch.object(a2_robot.socket,"if_nameindex",return_value=[(1,"eth10")]))
@@ -155,6 +157,24 @@ class ShadowCliTests(unittest.TestCase):
             self.assertTrue(any(r["buttons"]=='["A"]' for r in rows))
             self.assertTrue(any(r["remote_status"]=="all_zero_payload_link_unknown" for r in rows))
             print("Synthetic CLI axes, 12 targets, timestamps and zero control endpoints verified",file=sys.stderr)
+
+    def test_guided_shadow_records_phases_without_actuation(self):
+        schedule = ((0, "echado", "Echado"), (.2, "avance", "Avanza"),
+                    (.4, "espera", "Centra"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "guided.csv"
+            with patch.object(a2_robot, "GUIDED_PHASES", schedule):
+                self.assertEqual(self.run_fixture(path, FixtureLowState([payload()]), guide=True), 0)
+            summary = json.loads(path.with_suffix(".summary.json").read_text())
+            self.assertEqual([p["phase"] for p in summary["guided_phases"]],
+                             ["echado", "avance", "espera"])
+            with path.open() as file:
+                rows = list(csv.DictReader(file))
+            self.assertEqual(set(r["guided_phase"] for r in rows), {"echado", "avance", "espera"})
+            self.assertTrue(all(float(r["cmd_vx"]) == 0 for r in rows))
+            self.assertEqual(summary["lowcmd_publishers_created"], 0)
+            self.assertEqual(summary["sport_commands_sent"], 0)
+            self.assertEqual(summary["mode_changes_sent"], 0)
 
     def test_timeout_retains_partial_csv(self):
         with tempfile.TemporaryDirectory() as tmp:

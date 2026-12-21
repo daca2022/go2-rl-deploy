@@ -128,6 +128,11 @@ def rise(sim, start_q, stand_q, output, viewer):
 def run(path, neutral, out, view):
     raw_q, initial_quat, count = initial_capture(path)
     stand, stand_quat, capture = read_capture(path)
+    return run_reference(raw_q, initial_quat, count, stand, stand_quat,
+                         capture["csv_sha256"], neutral, out, view)
+
+
+def run_reference(raw_q, initial_quat, count, stand, stand_quat, capture_sha256, neutral, out, view):
     # Use real MJCF limits. Physical crouch calves exceed these by a few degrees.
     limits_model = mujoco.MjModel.from_binary_path(str(verified_file(policy_spec("student"),"go2-p0.mjb")))
     ids = [limits_model.joint(name).id for name in JOINT_NAMES]
@@ -172,7 +177,7 @@ def run(path, neutral, out, view):
     waits = sum(m["zero_settled"] is True for m in walking["maneuvers"]) if walking else 0
     passed = bool(boundary and support.restored() and directions==7 and waits==8 and
         walking["completed_without_nonfoot_contact"] and np.isclose(sim.data.time,53.4))
-    return {"scope":"simulation_development_only","capture_sha256":capture["csv_sha256"],
+    return {"scope":"simulation_development_only","capture_sha256":capture_sha256,
         "lying_samples":count,"lying_q_measured_rad":raw_q.tolist(),
         "lying_q_sim_rad":start_q.tolist(),"clipped_deg":np.degrees(start_q-raw_q).tolist(),
         "standing_reference_rad":stand.tolist(),"wait_target_rad":neutral.tolist(),
@@ -187,15 +192,34 @@ def run(path, neutral, out, view):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--calibration",type=Path,required=True)
-    parser.add_argument("--initial",type=Path,required=True)
+    parser.add_argument("--calibration",type=Path)
+    parser.add_argument("--initial",type=Path)
+    parser.add_argument("--reference",type=Path,default=Path(__file__).resolve().parent/"model/posturas-referencia.json")
+    parser.add_argument("--capture",type=int,choices=(1,2),default=2)
     parser.add_argument("--out",type=Path,required=True)
     parser.add_argument("--view",action="store_true")
     args=parser.parse_args()
+    if (args.calibration is None) != (args.initial is None):
+        parser.error("Provide both capture CSVs, or use the bundled reference")
     args.out.mkdir(parents=True,exist_ok=False)
-    q,ori,_=read_capture(args.calibration)
-    neutral=mean_neutral_target(q,ori,BLEND_S)
-    result=run(args.initial,neutral,args.out,args.view)
+    if args.calibration is not None:
+        q,ori,_=read_capture(args.calibration)
+        neutral=mean_neutral_target(q,ori,BLEND_S)
+        result=run(args.initial,neutral,args.out,args.view)
+    else:
+        data=json.loads(args.reference.read_text())
+        if data.get("schema_version") != 1:
+            raise ValueError("Unsupported reference format")
+        ref=data["captures"][args.capture-1]
+        def vector(name,size):
+            value=np.asarray(ref[name],dtype=float)
+            if value.shape!=(size,) or not np.isfinite(value).all():
+                raise ValueError(f"Invalid reference {name}")
+            return value
+        result=run_reference(vector("lying_q_measured_rad",12),vector("lying_quat_wxyz",4),
+            ref["lying_samples"],vector("standing_reference_rad",12),vector("standing_quat_wxyz",4),
+            ref["capture_sha256"],vector("wait_target_rad",12),args.out,args.view)
+        result["reference_source"]="bundled derived reference, without raw capture"
     file=args.out/"summary.json"
     file.write_text(json.dumps(result,indent=2)+"\n")
     print(json.dumps({"continuous_pass":result["continuous_pass"],"rise":result["lift"]["status"],

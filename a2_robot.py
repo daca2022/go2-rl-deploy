@@ -18,6 +18,27 @@ SEND_PERIOD = .002
 MAX_STATE_AGE = .04
 ZERO = np.zeros(12)
 
+# Prompts for the operator using Sport; these never generate motor commands.
+GUIDED_PHASES = (
+    (0, "echado", "Mantén el Go2 echado y el mando centrado"),
+    (3, "levantar", "Levanta el Go2 con Sport"),
+    (10, "espera", "Centra el mando y mantén la postura"),
+    (15, "avance", "Avanza"),
+    (18, "espera", "Centra el mando"),
+    (21, "retroceso", "Retrocede"),
+    (24, "espera", "Centra el mando"),
+    (27, "izquierda", "Desplázate a la izquierda"),
+    (30, "espera", "Centra el mando"),
+    (33, "derecha", "Desplázate a la derecha"),
+    (36, "espera", "Centra el mando"),
+    (39, "giro_izquierda", "Gira a la izquierda"),
+    (42, "espera", "Centra el mando"),
+    (45, "giro_derecha", "Gira a la derecha"),
+    (48, "espera", "Centra el mando"),
+    (51, "reanudar", "Vuelve a avanzar"),
+    (54, "espera_final", "Centra el mando y mantén la postura"),
+)
+
 
 def vector(raw, name, shape):
     values = np.asarray(raw[name], dtype=float)
@@ -121,6 +142,10 @@ def capture_remote(args, rx, actor):
     stats = RemoteStatistics()
     started = previous = last = None
     samples = 0
+    guided = args.guide
+    phase_index = -1
+    phase_name = ""
+    phase_events = []
     periods, inference, ages = [], [], []
     status, reason = "complete", None
     summary_path = args.csv.with_suffix(".summary.json")
@@ -132,7 +157,8 @@ def capture_remote(args, rx, actor):
                          *AXES,"button_mask","buttons","remote_payload_hex","remote_status",
                          "unchanged_payload_ms","cmd_vx","cmd_vy","cmd_yaw","imu_wxyz",
                          "gyro_rad_s","q_sdk_in_actor_order_rad","dq_sdk_in_actor_order_rad_s",
-                         "tau_est_sdk_nm","target_rad_assuming_matching_frames"])
+                         "tau_est_sdk_nm","target_rad_assuming_matching_frames"]
+                        + (["guided_phase"] if guided else []))
         print("SHADOW_REMOTE_READY", flush=True)
         try:
             while started is None or time.monotonic()-started < args.seconds:
@@ -150,6 +176,14 @@ def capture_remote(args, rx, actor):
                     started = selected
                 if selected-started >= args.seconds:
                     break
+                if guided:
+                    elapsed = selected - started
+                    next_index = max(i for i, phase in enumerate(GUIDED_PHASES) if phase[0] <= elapsed)
+                    if next_index != phase_index:
+                        phase_index = next_index
+                        _, phase_name, prompt = GUIDED_PHASES[phase_index]
+                        phase_events.append({"phase": phase_name, "time_s": elapsed})
+                        print(f"[{elapsed:05.1f} s] {prompt}", flush=True)
                 last = msg.tick
                 q, dq, quat, gyro = inspect_state(msg, encoder)
                 sample = decoder.decode(msg.wireless_remote, selected)
@@ -167,7 +201,7 @@ def capture_remote(args, rx, actor):
                                  sample.button_mask,json.dumps(sample.buttons),sample.payload_hex,
                                  sample.status,sample.unchanged_ms,*sample.command,quat.tolist(),gyro.tolist(),
                                  q.tolist(),dq.tolist(),[msg.motor_state[i].tau_est for i in SDK_IDS],
-                                 target.tolist()])
+                                 target.tolist()] + ([phase_name] if guided else []))
                 file.flush()
                 samples += 1
                 time.sleep(max(0., PERIOD-(time.monotonic()-selected)))
@@ -184,6 +218,8 @@ def capture_remote(args, rx, actor):
               "csv":str(args.csv),"summary":str(summary_path),
               "nominal_period_ms":PERIOD*1000,"actual_period_ms":timing(periods),
               "policy_ms":timing(inference),"lowstate_age_ms":timing(ages),**stats.summary()}
+    if guided:
+        result["guided_phases"] = phase_events
     with summary_path.open("x") as file:
         json.dump(result,file,indent=2)
         file.write("\n")
@@ -302,7 +338,10 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--commands-stdin', action='store_true', help='recibir teclas por stdin, solo en shadow')
     inputs.add_argument('--remote', action='store_true', help='leer wireless_remote, solo en shadow; sustituye --command')
+    parser.add_argument('--guide', action='store_true', help='mostrar instrucciones de la rutina Sport en shadow remoto')
     args = parser.parse_args()
+    if args.guide and not args.remote:
+        parser.error('--guide requiere --remote')
     if args.remote and args.mode != 'shadow':
         parser.error('--remote solo está disponible en shadow')
     if args.iface == 'lo' or args.iface not in dict(socket.if_nameindex()).values():

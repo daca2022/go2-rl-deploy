@@ -1,5 +1,9 @@
 # Unitree Go2 por Ethernet
 
+## Recuperación del Go2 EDU
+
+Para reinstalar el entorno en el robot por SSH y probar el alumno GRU junto con la rutina de levantamiento, consulta la [guía de reconexión](docs/Reconexion-Go2-EDU.md) y descarga el [paquete ARM64 offline](https://github.com/daca2022/go2-rl-deploy/releases/tag/go2-reconexion-v1). La secuencia completa de 53,4 s se verificó en MuJoCo con las dos referencias de postura. La actuación física está limitada a las pruebas de banco calificadas descritas en la guía.
+
 ## Alumno GRU en MuJoCo y Ethernet
 
 [Ensayo de transición desde una postura observada a la GRU en MuJoCo](docs/Transicion-Student-MuJoCo.md).
