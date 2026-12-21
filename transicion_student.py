@@ -205,7 +205,7 @@ def mean_neutral_target(q, quat, blend):
 
 
 def trial(q, quat, output, variant, blend, view, *, simulation=None, neutral_target=None,
-          viewer_context=None, before_physics=None, command_segments=None, reactivation_s=None):
+          viewer_context=None, before_physics=None, command_segments=None, reactivation_s=None, history_mode="raw", phase_mode="continuous", reactivation_curve="linear"):
     sim = simulation if simulation is not None else StandingSimulation(q, quat)
     d = sim.data
     activation_time = float(d.time)
@@ -218,8 +218,14 @@ def trial(q, quat, output, variant, blend, view, *, simulation=None, neutral_tar
     reactivation_s = blend if reactivation_s is None else reactivation_s
     if not math.isfinite(reactivation_s) or not PERIOD <= reactivation_s <= 5.:
         raise ValueError("reactivation_s debe estar entre 0.02 y 5 segundos")
+    if history_mode not in ("raw", "applied") or phase_mode not in ("continuous", "restart", "freeze", "reset"):
+        raise ValueError("Modo experimental desconocido")
+    if reactivation_curve not in ("linear", "ease-out"):
+        raise ValueError("Curva experimental desconocida")
     active_blend = blend
+    is_reactivation = False
     mode = "policy"
+    has_waited = False
     transitions = []
     blend_origin, blend_start = previous.copy(), 0.
     stats = []
@@ -272,17 +278,31 @@ def trial(q, quat, output, variant, blend, view, *, simulation=None, neutral_tar
                     # In simulation only, wait for a low-speed, upright, supported state before returning to fixed nominal P0.
                     if command == ZERO and mode == "policy" and j*PERIOD >= .5 and np.linalg.norm(d.qvel[:2]) <= .08 and sim.tilt_deg() <= 15 and len(sim.contacts()["feet"]) >= 3:
                         mode = "wait"
+                        has_waited = True
                         active_blend = blend
+                        is_reactivation = False
                         blend_origin, blend_start = previous.copy(), tick*PERIOD
                         transitions.append({"t_s": activation_time+tick*PERIOD, "to": mode, "reason": "centered >=0.5 s, slow, upright, >=3 feet"})
                     elif command != ZERO and mode == "wait":
                         mode = "policy"
                         active_blend = reactivation_s
+                        is_reactivation = True
+                        if phase_mode == "reset":
+                            sim.actor.reset()
+                        elif phase_mode == "restart":
+                            sim.actor.tick = 0
                         blend_origin, blend_start = previous.copy(), tick*PERIOD
                         transitions.append({"t_s": activation_time+tick*PERIOD, "to": mode, "reason": "nonzero command"})
+                if history_mode == "applied" and has_waited:
+                    # Simulation-only: previous action represents the preceding applied target.
+                    sim.actor.previous = ((previous - sim.actor.q0) / sim.actor.spec["scale"]).astype(np.float32)
                 raw = sim.actor.step(d.qpos[3:7], d.qvel[3:6], d.qpos[sim.qids], d.qvel[sim.vids], command)
+                if phase_mode == "freeze" and mode == "wait":
+                    sim.actor.tick -= 1
                 target = wait_target if mode == "wait" else raw
                 weight = 1. if variant == "direct" else min(1., (tick*PERIOD-blend_start)/active_blend)
+                if is_reactivation and reactivation_curve == "ease-out":
+                    weight = 1. - (1.-weight)**2
                 applied = (1.-weight)*blend_origin + weight*target
                 jump = float(np.max(np.abs(np.degrees(applied-previous))))
                 if first is None:
@@ -358,7 +378,7 @@ def trial(q, quat, output, variant, blend, view, *, simulation=None, neutral_tar
     with output.open(newline="") as f:
         compute = [float(row["compute_ms"]) for row in csv.DictReader(f)]
     return {"variant":variant,"blend_s":0. if variant == "direct" else blend,
-            "reactivation_s":reactivation_s,
+            "reactivation_s":reactivation_s,"history_mode":history_mode,"phase_mode":phase_mode,"reactivation_curve":reactivation_curve,
             "status":status,"duration_s":tick*PERIOD,"samples":tick,"simulated_hz":1/PERIOD,
             "activation_time_s":activation_time,"final_time_s":float(d.time),
             "wall_elapsed_s":time.perf_counter()-wall_start,

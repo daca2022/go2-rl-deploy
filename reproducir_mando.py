@@ -164,14 +164,14 @@ def pulse_reports(record, timeline_data, rows):
     return reports
 
 
-def run_recording(q2, imu2, capture1, capture2, target, data, out, view=False, reactivation_s=BLEND):
+def run_recording(q2, imu2, capture1, capture2, target, data, out, view=False, reactivation_s=BLEND, history_mode="raw", phase_mode="continuous", reactivation_curve="linear"):
     out.mkdir(parents=True,exist_ok=False)
     with (out/"consignas_50hz.csv").open("x",newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["decision_time_s","source_pc_time_s","source_row_zero_based","segment",*AXES])
         for tick, index, label, command in zip(data["ticks"],data["indices"],data["labels"],data["commands"]):
             writer.writerow([tick,data["times"][index],index,label,*command])
-    record = run_case(q2,imu2,out,"stiffness",target,BLEND,view,command_segments=data["segments"],reactivation_s=reactivation_s)
+    record = run_case(q2,imu2,out,"stiffness",target,BLEND,view,command_segments=data["segments"],reactivation_s=reactivation_s, history_mode=history_mode, phase_mode=phase_mode, reactivation_curve=reactivation_curve)
     walking = record["walking"]
     matches = None
     reports = []
@@ -182,7 +182,8 @@ def run_recording(q2, imu2, capture1, capture2, target, data, out, view=False, r
         matches = commands==data["commands"][:len(rows)]
         reports = pulse_reports(record,data,rows)
     summary = {"scope":"simulation_only_recorded_remote",
-               "reactivation_s":reactivation_s,"initial_blend_s":BLEND,"return_to_wait_blend_s":BLEND,
+               "reactivation_s":reactivation_s,"history_mode":history_mode,"phase_mode":phase_mode,
+               "reactivation_curve":reactivation_curve,"initial_blend_s":BLEND,"return_to_wait_blend_s":BLEND,
                "calibration_capture_sha256":capture1["csv_sha256"],
                "initial_capture_sha256":capture2["csv_sha256"],
                "remote_csv_sha256":data["sha256"],
@@ -209,12 +210,15 @@ def main():
     parser.add_argument("--out",type=Path,required=True,help="Directorio nuevo")
     parser.add_argument("--view",action="store_true")
     parser.add_argument("--reactivation-s",type=float,choices=(.5,.2,.1),default=.5)
+    parser.add_argument("--history-mode",choices=("raw","applied"),default="raw")
+    parser.add_argument("--phase-mode",choices=("continuous","restart","freeze","reset"),default="continuous")
+    parser.add_argument("--reactivation-curve",choices=("linear","ease-out"),default="linear")
     args = parser.parse_args()
     q1, imu1, capture1 = read_capture(args.calibration)
     target = mean_neutral_target(q1, imu1, BLEND)
     q2, imu2, capture2 = read_capture(args.initial)
     data = timeline(args.remote_csv)
-    summary = run_recording(q2,imu2,capture1,capture2,target,data,args.out,args.view,args.reactivation_s)
+    summary = run_recording(q2,imu2,capture1,capture2,target,data,args.out,args.view,args.reactivation_s,args.history_mode,args.phase_mode,args.reactivation_curve)
     record = summary["continuous_case"]
     reports = summary["pulses"]
     print("FixStand:",record["fixstand"]["status"])
